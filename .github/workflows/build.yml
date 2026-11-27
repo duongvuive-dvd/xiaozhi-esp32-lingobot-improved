@@ -1,0 +1,45 @@
+name: Build LingoBot Firmware (bread-compact-wifi-lcd)
+
+on:
+  workflow_dispatch:
+    inputs:
+      language:
+        description: "Optional locale (e.g. vi-VN, en-US). Leave empty for default."
+        required: false
+        default: ""
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build bread-compact-wifi-lcd
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:release-v6.1
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Build bread-compact-wifi-lcd
+        shell: bash
+        env:
+          INPUT_LANG: ${{ github.event.inputs.language }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          source "$IDF_PATH/export.sh"
+          ARGS=(bread-compact-wifi-lcd --name bread-compact-wifi-lcd)
+          if [[ -n "$INPUT_LANG" ]]; then
+            ARGS+=(--language "$INPUT_LANG")
+          fi
+          python scripts/build.py "${ARGS[@]}"
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: xiaozhi_lingobot_bread-compact-wifi-lcd_${{ github.sha }}
+          path: build/merged-binary.bin
+          if-no-files-found: error
