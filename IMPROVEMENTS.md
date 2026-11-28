@@ -76,3 +76,12 @@ Bản mã nguồn này được tách riêng từ `https://github.com/thoikhoabi
 source /path/to/esp-idf/export.sh
 python3 scripts/build.py bread-compact-wifi-lcd --name bread-compact-wifi-lcd
 ```
+
+---
+
+## 4. Hỗ trợ màn hình 2.8" TFT V1.1 (ILI9341 320×240 nằm ngang)
+
+- **`config.h` & `config.json`**: Cấu hình `CONFIG_LCD_ILI9341_240X320_NO_IPS` xoay ngang `320×240` (`DISPLAY_SWAP_XY=true`, `LCD_RGB_ELEMENT_ORDER_BGR`) và bổ sung variant build `bread-compact-wifi-lcd-ili9341-2.8` (giữ nguyên variant `bread-compact-wifi-lcd` cho màn 4.0" ST7796).
+- **`compact_wifi_board_lcd.cc`**:
+  - Giao diện `NhuYDisplay` tự nhận biết độ phân giải (`compact_ui_ = LV_HOR_RES <= 320`) để tự co tỷ lệ icon/khuôn mặt, thu gọn thanh nút bấm dưới đáy (`48 px`), khung avatar (`96 px`), menu 4 nút và bong bóng chat vừa khít màn hình `320×240`.
+  - Hạ xung SPI của `ILI9341` xuống `20 MHz` (thay vì `40 MHz`) để ổn định tín hiệu qua dây jumper breadboard.

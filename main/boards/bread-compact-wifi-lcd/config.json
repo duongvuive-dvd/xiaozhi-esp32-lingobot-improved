@@ -10,6 +10,15 @@
                 "CONFIG_FATFS_MAX_LFN=255",
                 "CONFIG_FATFS_API_ENCODING_UTF_8=y"
             ]
+        },
+        {
+            "name": "bread-compact-wifi-lcd-ili9341-2.8",
+            "sdkconfig_append": [
+                "CONFIG_LCD_ILI9341_240X320_NO_IPS=y",
+                "CONFIG_FATFS_LFN_HEAP=y",
+                "CONFIG_FATFS_MAX_LFN=255",
+                "CONFIG_FATFS_API_ENCODING_UTF_8=y"
+            ]
         }
     ]
 }

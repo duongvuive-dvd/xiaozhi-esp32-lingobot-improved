@@ -3,6 +3,10 @@ name: Build LingoBot Firmware (bread-compact-wifi-lcd)
 on:
   workflow_dispatch:
     inputs:
+      variant:
+        description: "Board build variant (bread-compact-wifi-lcd-ili9341-2.8 or bread-compact-wifi-lcd)"
+        required: false
+        default: "bread-compact-wifi-lcd-ili9341-2.8"
       language:
         description: "Optional locale (e.g. vi-VN, en-US). Leave empty for default."
         required: false
@@ -16,7 +20,7 @@ permissions:
 
 jobs:
   build:
-    name: Build bread-compact-wifi-lcd
+    name: Build ${{ github.event.inputs.variant || 'bread-compact-wifi-lcd-ili9341-2.8' }}
     runs-on: ubuntu-latest
     container:
       image: espressif/idf:release-v6.1
@@ -24,14 +28,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Build bread-compact-wifi-lcd
+      - name: Build firmware
         shell: bash
         env:
+          VARIANT: ${{ github.event.inputs.variant || 'bread-compact-wifi-lcd-ili9341-2.8' }}
           INPUT_LANG: ${{ github.event.inputs.language }}
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           source "$IDF_PATH/export.sh"
-          ARGS=(bread-compact-wifi-lcd --name bread-compact-wifi-lcd)
+          ARGS=(bread-compact-wifi-lcd --name "$VARIANT")
           if [[ -n "$INPUT_LANG" ]]; then
             ARGS+=(--language "$INPUT_LANG")
           fi
@@ -40,6 +45,6 @@ jobs:
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v7
         with:
-          name: xiaozhi_lingobot_bread-compact-wifi-lcd_${{ github.sha }}
+          name: xiaozhi_lingobot_${{ github.event.inputs.variant || 'bread-compact-wifi-lcd-ili9341-2.8' }}_${{ github.sha }}
           path: build/merged-binary.bin
           if-no-files-found: error

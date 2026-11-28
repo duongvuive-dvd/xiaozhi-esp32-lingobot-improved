@@ -247,12 +247,20 @@
 #endif
 
 #ifdef CONFIG_LCD_ILI9341_240X320_NO_IPS
+// LingoBot robot (2.8" TFT 240x320 V1.1 ILI9341): mounted LANDSCAPE (320 x 240).
+// If the picture is upside down after flashing, change LINGOBOT_FLIP_180 to 1.
+#define LINGOBOT_FLIP_180 0
 #define LCD_TYPE_ILI9341_SERIAL
-#define DISPLAY_WIDTH   240
-#define DISPLAY_HEIGHT  320
+#define DISPLAY_WIDTH   320
+#define DISPLAY_HEIGHT  240
+#if LINGOBOT_FLIP_180
 #define DISPLAY_MIRROR_X true
+#define DISPLAY_MIRROR_Y true
+#else
+#define DISPLAY_MIRROR_X false
 #define DISPLAY_MIRROR_Y false
-#define DISPLAY_SWAP_XY false
+#endif
+#define DISPLAY_SWAP_XY true
 #define DISPLAY_INVERT_COLOR    false
 #define DISPLAY_RGB_ORDER  LCD_RGB_ELEMENT_ORDER_BGR
 #define DISPLAY_OFFSET_X  0
