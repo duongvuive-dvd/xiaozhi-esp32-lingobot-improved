@@ -16,9 +16,7 @@
 #include <esp_lcd_panel_ops.h>
 #include <driver/spi_common.h>
 
-#if defined(LCD_TYPE_ILI9341_SERIAL)
 #include "esp_lcd_ili9341.h"
-#endif
 
 #if defined(LCD_TYPE_GC9A01_SERIAL)
 #include "esp_lcd_gc9a01.h"
@@ -80,6 +78,7 @@ static const gc9a01_lcd_init_cmd_t gc9107_lcd_init_cmds[] = {
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #define TAG "CompactWifiBoardLCD"
 
@@ -1204,6 +1203,7 @@ private:
     LcdDisplay* display_ = nullptr;
     Xpt2046 touch_;
     bool touch_ok_ = false;
+    int detected_lcd_ = 0;  // 0=default, 1=ILI9341, 2=ST7789
     bool cal_swap_ = false;
     int cal_x0_ = 0, cal_x1_ = 4095, cal_y0_ = 0, cal_y1_ = 4095;
     lv_point_t last_point_ = {0, 0};
@@ -1221,6 +1221,92 @@ private:
         ESP_ERROR_CHECK(spi_bus_initialize(SPI3_HOST, &buscfg, SPI_DMA_CH_AUTO));
     }
 
+    void ProbeHardwareSpi() {
+        gpio_config_t io = {};
+        io.pin_bit_mask = (1ULL << DISPLAY_RST_PIN) | (1ULL << DISPLAY_DC_PIN);
+        io.mode = GPIO_MODE_OUTPUT;
+        gpio_config(&io);
+        gpio_set_level(DISPLAY_RST_PIN, 0);
+        vTaskDelay(pdMS_TO_TICKS(30));
+        gpio_set_level(DISPLAY_RST_PIN, 1);
+        vTaskDelay(pdMS_TO_TICKS(150));
+
+        spi_device_interface_config_t lcd_cfg = {};
+        lcd_cfg.mode = DISPLAY_SPI_MODE;
+        lcd_cfg.clock_speed_hz = 1 * 1000 * 1000;
+        lcd_cfg.spics_io_num = DISPLAY_CS_PIN;
+        lcd_cfg.queue_size = 1;
+        spi_device_handle_t lcd_dev = nullptr;
+        if (spi_bus_add_device(SPI3_HOST, &lcd_cfg, &lcd_dev) == ESP_OK) {
+            auto read_reg = [&](uint8_t cmd, uint8_t* rx, size_t len) {
+                memset(rx, 0, len);
+                if (spi_device_acquire_bus(lcd_dev, portMAX_DELAY) != ESP_OK) return;
+                spi_transaction_t t1 = {};
+                t1.length = 8;
+                t1.flags = SPI_TRANS_USE_TXDATA | SPI_TRANS_CS_KEEP_ACTIVE;
+                t1.tx_data[0] = cmd;
+                gpio_set_level(DISPLAY_DC_PIN, 0);
+                spi_device_transmit(lcd_dev, &t1);
+
+                spi_transaction_t t2 = {};
+                t2.length = len * 8;
+                t2.rxlength = len * 8;
+                t2.flags = SPI_TRANS_USE_RXDATA;
+                gpio_set_level(DISPLAY_DC_PIN, 1);
+                if (spi_device_transmit(lcd_dev, &t2) == ESP_OK) {
+                    memcpy(rx, t2.rx_data, len);
+                }
+                spi_device_release_bus(lcd_dev);
+            };
+            uint8_t r04[4], rd3[4], r09[4], r0a[2];
+            read_reg(0x04, r04, 4);
+            read_reg(0xD3, rd3, 4);
+            read_reg(0x09, r09, 4);
+            read_reg(0x0A, r0a, 2);
+            ESP_LOGI(TAG,
+                     "LCD_PROBE 0x04=[%02X %02X %02X %02X] 0xD3=[%02X %02X %02X %02X] "
+                     "0x09=[%02X %02X %02X %02X] 0x0A=[%02X %02X]",
+                     r04[0], r04[1], r04[2], r04[3], rd3[0], rd3[1], rd3[2], rd3[3],
+                     r09[0], r09[1], r09[2], r09[3], r0a[0], r0a[1]);
+            if ((rd3[1] == 0x93 && rd3[2] == 0x41) || (rd3[2] == 0x93 && rd3[3] == 0x41)) {
+                detected_lcd_ = 1;
+                ESP_LOGI(TAG, "LCD_PROBE: Detected ILI9341");
+            } else if (r04[0] == 0x85 || r04[1] == 0x85) {
+                detected_lcd_ = 2;
+                ESP_LOGI(TAG, "LCD_PROBE: Detected ST7789");
+            } else if ((rd3[1] == 0x77 && rd3[2] == 0x96) || (rd3[2] == 0x77 && rd3[3] == 0x96)) {
+                ESP_LOGI(TAG, "LCD_PROBE: Detected ST7796");
+            }
+            spi_bus_remove_device(lcd_dev);
+        }
+
+        gpio_set_direction(TOUCH_IRQ_PIN, GPIO_MODE_INPUT);
+        gpio_set_pull_mode(TOUCH_IRQ_PIN, GPIO_PULLUP_ONLY);
+        spi_device_interface_config_t t_cfg = {};
+        t_cfg.mode = 0;
+        t_cfg.clock_speed_hz = 1 * 1000 * 1000;
+        t_cfg.spics_io_num = TOUCH_CS_PIN;
+        t_cfg.queue_size = 1;
+        spi_device_handle_t t_dev = nullptr;
+        if (spi_bus_add_device(SPI3_HOST, &t_cfg, &t_dev) == ESP_OK) {
+            auto read_t = [&](uint8_t cmd) -> int {
+                spi_transaction_t t = {};
+                t.length = 24;
+                t.flags = SPI_TRANS_USE_TXDATA | SPI_TRANS_USE_RXDATA;
+                t.tx_data[0] = cmd;
+                if (spi_device_transmit(t_dev, &t) != ESP_OK) return -1;
+                return ((((int)t.rx_data[1]) << 8) | t.rx_data[2]) >> 3;
+            };
+            int temp0 = read_t(0x84);
+            int vbat = read_t(0xA4);
+            int tx = read_t(0xD0);
+            int ty = read_t(0x90);
+            ESP_LOGI(TAG, "TOUCH_PROBE irq=%d temp0=%d vbat=%d x=%d y=%d",
+                     gpio_get_level(TOUCH_IRQ_PIN), temp0, vbat, tx, ty);
+            spi_bus_remove_device(t_dev);
+        }
+    }
+
     void InitializeLcdDisplay() {
         esp_lcd_panel_io_handle_t panel_io = nullptr;
         esp_lcd_panel_handle_t panel = nullptr;
@@ -1229,11 +1315,7 @@ private:
         io_config.cs_gpio_num = DISPLAY_CS_PIN;
         io_config.dc_gpio_num = DISPLAY_DC_PIN;
         io_config.spi_mode = DISPLAY_SPI_MODE;
-#if defined(LCD_TYPE_ILI9341_SERIAL)
-        io_config.pclk_hz = 20 * 1000 * 1000;
-#else
-        io_config.pclk_hz = 40 * 1000 * 1000;
-#endif
+        io_config.pclk_hz = (DISPLAY_WIDTH <= 320) ? (10 * 1000 * 1000) : (40 * 1000 * 1000);
         io_config.trans_queue_depth = 10;
         io_config.lcd_cmd_bits = 8;
         io_config.lcd_param_bits = 8;
@@ -1244,24 +1326,51 @@ private:
         panel_config.reset_gpio_num = DISPLAY_RST_PIN;
         panel_config.rgb_ele_order = DISPLAY_RGB_ORDER;
         panel_config.bits_per_pixel = 16;
+        if (detected_lcd_ == 1) {
+            ESP_LOGI(TAG, "Using ILI9341 driver (detected)");
+            ESP_ERROR_CHECK(esp_lcd_new_panel_ili9341(panel_io, &panel_config, &panel));
+        } else if (detected_lcd_ == 2) {
+            ESP_LOGI(TAG, "Using ST7789 driver (detected)");
+            ESP_ERROR_CHECK(esp_lcd_new_panel_st7789(panel_io, &panel_config, &panel));
+        } else {
 #if defined(LCD_TYPE_ILI9341_SERIAL)
-        ESP_ERROR_CHECK(esp_lcd_new_panel_ili9341(panel_io, &panel_config, &panel));
+            ESP_LOGI(TAG, "Using ILI9341 driver (default)");
+            ESP_ERROR_CHECK(esp_lcd_new_panel_ili9341(panel_io, &panel_config, &panel));
 #elif defined(LCD_TYPE_GC9A01_SERIAL)
-        gc9a01_vendor_config_t gc9107_vendor_config = {
-            .init_cmds = gc9107_lcd_init_cmds,
-            .init_cmds_size = sizeof(gc9107_lcd_init_cmds) / sizeof(gc9a01_lcd_init_cmd_t),
-        };
-        panel_config.vendor_config = &gc9107_vendor_config;
-        ESP_ERROR_CHECK(esp_lcd_new_panel_gc9a01(panel_io, &panel_config, &panel));
+            gc9a01_vendor_config_t gc9107_vendor_config = {
+                .init_cmds = gc9107_lcd_init_cmds,
+                .init_cmds_size = sizeof(gc9107_lcd_init_cmds) / sizeof(gc9a01_lcd_init_cmd_t),
+            };
+            panel_config.vendor_config = &gc9107_vendor_config;
+            ESP_ERROR_CHECK(esp_lcd_new_panel_gc9a01(panel_io, &panel_config, &panel));
 #else
-        ESP_ERROR_CHECK(esp_lcd_new_panel_st7789(panel_io, &panel_config, &panel));
+            ESP_LOGI(TAG, "Using ST7789 driver (default)");
+            ESP_ERROR_CHECK(esp_lcd_new_panel_st7789(panel_io, &panel_config, &panel));
 #endif
+        }
 
         esp_lcd_panel_reset(panel);
         esp_lcd_panel_init(panel);
         esp_lcd_panel_invert_color(panel, DISPLAY_INVERT_COLOR);
         esp_lcd_panel_swap_xy(panel, DISPLAY_SWAP_XY);
         esp_lcd_panel_mirror(panel, DISPLAY_MIRROR_X, DISPLAY_MIRROR_Y);
+        esp_lcd_panel_disp_on_off(panel, true);
+        if (DISPLAY_BACKLIGHT_PIN != GPIO_NUM_NC) {
+            GetBacklight()->SetBrightness(80);
+        }
+        {
+            const uint16_t colors[3] = {0x00F8, 0xE007, 0x1F00};  // swapped RGB565: Red, Green, Blue
+            std::vector<uint16_t> strip(DISPLAY_WIDTH * 10);
+            for (int y = 0; y < DISPLAY_HEIGHT; y += 10) {
+                int band = (y * 3) / DISPLAY_HEIGHT;
+                if (band > 2) band = 2;
+                std::fill(strip.begin(), strip.end(), colors[band]);
+                int y_end = std::min(y + 10, DISPLAY_HEIGHT);
+                esp_lcd_panel_draw_bitmap(panel, 0, y, DISPLAY_WIDTH, y_end, strip.data());
+            }
+            ESP_LOGI(TAG, "LCD_TEST: Drew RGB stripes (1.5s) at %dx%d", DISPLAY_WIDTH, DISPLAY_HEIGHT);
+            vTaskDelay(pdMS_TO_TICKS(1500));
+        }
         display_ = new NhuYDisplay(panel_io, panel, DISPLAY_WIDTH, DISPLAY_HEIGHT,
                                    DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X,
                                    DISPLAY_MIRROR_Y, DISPLAY_SWAP_XY);
@@ -1467,6 +1576,7 @@ public:
     CompactWifiBoardLCD() :
         boot_button_(BOOT_BUTTON_GPIO) {
         InitializeSpi();
+        ProbeHardwareSpi();
         InitializeLcdDisplay();
         InitializeButtons();
         InitializeTools();
