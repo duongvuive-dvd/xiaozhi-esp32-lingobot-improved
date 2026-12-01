@@ -22,6 +22,70 @@
 
 #define TAG "Application"
 
+namespace {
+
+bool IsNoiseSttTranscript(const char* text) {
+    if (text == nullptr || text[0] == '\0') {
+        return false;
+    }
+    std::string t;
+    t.reserve(strlen(text));
+    for (size_t i = 0; text[i] != '\0'; i++) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        // Fold UTF-8 uppercase 'Đ' (0xC4 0x90) -> 'đ' (0xC4 0x91)
+        if (c == 0xC4 && static_cast<unsigned char>(text[i + 1]) == 0x90) {
+            t += '\xC4';
+            t += '\x91';
+            i++;
+            continue;
+        }
+        char ch = static_cast<char>(c);
+        if (ch >= 'A' && ch <= 'Z') {
+            ch = static_cast<char>(ch - 'A' + 'a');
+        }
+        if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '.' || ch == ',' ||
+            ch == '!' || ch == '?' || ch == '-' || ch == '_' || ch == ':' || ch == ';' ||
+            ch == '\'' || ch == '"' || ch == '(' || ch == ')' || ch == '[' || ch == ']' ||
+            ch == '/' || ch == '~' || ch == '*') {
+            continue;
+        }
+        t += ch;
+    }
+    static const char* const kNoisePatterns[] = {
+        "lalaschool",
+        "ghienmigo",
+        "ghiềnmìgõ",
+        "subscribechokênh",
+        "subscribechokenh",
+        "đăngkýkênh",
+        "dangkykenh",
+        "khôngbỏlỡnhữngvideo",
+        "khongbolonhungvideo",
+        "cảmơncácbạnđãxem",
+        "camoncacbandaxem",
+        "cảmơnđãxemvideo",
+        "cảmơncácbạnđãtheodõi",
+        "amaraorg",
+        "subtitlesby",
+        "thankyouforwatching",
+        "thanksforwatching",
+        "字幕",
+        "谢谢观看",
+        "请不吝点赞",
+        "订阅",
+        "mbc뉴스",
+        "ご視聴ありがとう",
+    };
+    for (const char* pattern : kNoisePatterns) {
+        if (t.find(pattern) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+}  // namespace
+
 Application::Application() : notify_player_(audio_service_) {
     event_group_ = xEventGroupCreate();
 
@@ -595,6 +659,8 @@ void Application::InitializeProtocol() {
     protocol_->OnAudioChannelClosed([this, &board]() {
         board.SetPowerSaveLevel(PowerSaveLevel::LOW_POWER);
         Schedule([this]() {
+            suppress_noise_tts_ = false;
+            suppress_noise_until_us_ = 0;
             auto display = Board::GetInstance().GetDisplay();
             display->SetChatMessage("system", "");
             SetDeviceState(kDeviceStateIdle);
@@ -648,11 +714,37 @@ void Application::InitializeProtocol() {
             }
             if (strcmp(state->valuestring, "start") == 0) {
                 Schedule([this]() {
+                    if (suppress_noise_tts_ && esp_timer_get_time() < suppress_noise_until_us_) {
+                        ESP_LOGW(TAG, "Suppressing TTS start for noise STT");
+                        AbortSpeaking(kAbortReasonNone);
+                        audio_service_.ResetDecoder();
+                        return;
+                    }
+                    suppress_noise_tts_ = false;
+                    suppress_noise_until_us_ = 0;
                     aborted_ = false;
                     SetDeviceState(kDeviceStateSpeaking);
                 });
             } else if (strcmp(state->valuestring, "stop") == 0) {
                 Schedule([this]() {
+                    if (suppress_noise_tts_) {
+                        suppress_noise_tts_ = false;
+                        suppress_noise_until_us_ = 0;
+                        if (GetDeviceState() == kDeviceStateSpeaking) {
+                            if (listening_mode_ == kListeningModeManualStop) {
+                                SetDeviceState(kDeviceStateIdle);
+                            } else {
+                                SetDeviceState(kDeviceStateListening);
+                            }
+                        } else if (GetDeviceState() == kDeviceStateListening) {
+                            if (listening_mode_ == kListeningModeManualStop) {
+                                SetDeviceState(kDeviceStateIdle);
+                            } else if (protocol_ && protocol_->IsAudioChannelOpened()) {
+                                protocol_->SendStartListening(listening_mode_);
+                            }
+                        }
+                        return;
+                    }
                     if (GetDeviceState() == kDeviceStateSpeaking) {
                         if (listening_mode_ == kListeningModeManualStop) {
                             SetDeviceState(kDeviceStateIdle);
@@ -670,8 +762,13 @@ void Application::InitializeProtocol() {
                         glyphs.clear();
                     }
                     ESP_LOGI(TAG, "<< %s", text->valuestring);
-                    Schedule([display, message = std::string(text->valuestring),
+                    Schedule([this, display, message = std::string(text->valuestring),
                               glyphs = std::move(glyphs), bpp]() {
+                        if (suppress_noise_tts_ && esp_timer_get_time() < suppress_noise_until_us_) {
+                            ESP_LOGW(TAG, "Suppressing TTS sentence for noise STT: %s",
+                                     message.c_str());
+                            return;
+                        }
                         display->AddTextGlyphs(glyphs, bpp);
                         display->SetChatMessage("assistant", message.c_str());
                     });
@@ -680,14 +777,35 @@ void Application::InitializeProtocol() {
         } else if (strcmp(type->valuestring, "stt") == 0) {
             auto text = cJSON_GetObjectItem(root, "text");
             if (cJSON_IsString(text)) {
+                if (IsNoiseSttTranscript(text->valuestring)) {
+                    ESP_LOGW(TAG, "Suppressed noise STT: %s", text->valuestring);
+                    Schedule([this]() {
+                        suppress_noise_tts_ = true;
+                        suppress_noise_until_us_ = esp_timer_get_time() + 10LL * 1000 * 1000;
+                        AbortSpeaking(kAbortReasonNone);
+                        audio_service_.ResetDecoder();
+                        if (GetDeviceState() == kDeviceStateSpeaking) {
+                            SetDeviceState(listening_mode_ == kListeningModeManualStop
+                                               ? kDeviceStateIdle
+                                               : kDeviceStateListening);
+                        } else if (GetDeviceState() == kDeviceStateListening &&
+                                   listening_mode_ != kListeningModeManualStop && protocol_ &&
+                                   protocol_->IsAudioChannelOpened()) {
+                            protocol_->SendStartListening(listening_mode_);
+                        }
+                    });
+                    return;
+                }
                 std::vector<TextGlyph> glyphs;
                 uint8_t bpp = 0;
                 if (!TextGlyphPayload::Parse(root, glyphs, bpp)) {
                     glyphs.clear();
                 }
                 ESP_LOGI(TAG, ">> %s", text->valuestring);
-                Schedule([display, message = std::string(text->valuestring),
+                Schedule([this, display, message = std::string(text->valuestring),
                           glyphs = std::move(glyphs), bpp]() {
+                    suppress_noise_tts_ = false;
+                    suppress_noise_until_us_ = 0;
                     display->AddTextGlyphs(glyphs, bpp);
                     display->SetChatMessage("user", message.c_str());
                 });
@@ -695,7 +813,10 @@ void Application::InitializeProtocol() {
         } else if (strcmp(type->valuestring, "llm") == 0) {
             auto emotion = cJSON_GetObjectItem(root, "emotion");
             if (cJSON_IsString(emotion)) {
-                Schedule([display, emotion_str = std::string(emotion->valuestring)]() {
+                Schedule([this, display, emotion_str = std::string(emotion->valuestring)]() {
+                    if (suppress_noise_tts_ && esp_timer_get_time() < suppress_noise_until_us_) {
+                        return;
+                    }
                     display->SetEmotion(emotion_str.c_str());
                 });
             }
@@ -803,6 +924,8 @@ void Application::StartListening() { xEventGroupSetBits(event_group_, MAIN_EVENT
 void Application::StopListening() { xEventGroupSetBits(event_group_, MAIN_EVENT_STOP_LISTENING); }
 
 void Application::HandleToggleChatEvent() {
+    suppress_noise_tts_ = false;
+    suppress_noise_until_us_ = 0;
     auto state = GetDeviceState();
 
     if (state == kDeviceStateNotifying) {
@@ -867,6 +990,8 @@ void Application::ContinueOpenAudioChannel(ListeningMode mode) {
 }
 
 void Application::HandleStartListeningEvent() {
+    suppress_noise_tts_ = false;
+    suppress_noise_until_us_ = 0;
     auto state = GetDeviceState();
 
     if (state == kDeviceStateNotifying) {
@@ -958,6 +1083,8 @@ void Application::HandleWakeWordDetectedEvent() {
 
 void Application::BeginWakeWordInvoke(const std::string& wake_word) {
     // Must run in the main task with the device in idle state
+    suppress_noise_tts_ = false;
+    suppress_noise_until_us_ = 0;
     audio_service_.EncodeWakeWord();
 
     // Always pass through the connecting state, even if the audio channel is

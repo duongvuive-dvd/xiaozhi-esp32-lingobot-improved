@@ -764,15 +764,57 @@ private:
     /* ---------- noise filter ---------- */
     // Speech recognition sometimes turns silence/noise into phrases like "Lala School".
     static bool IsNoiseTranscript(const char* text) {
-        std::string t;
-        for (const char* p = text; *p; p++) {
-            char c = *p;
-            if (c >= 'A' && c <= 'Z') c = c - 'A' + 'a';
-            if (c == ' ' || c == '.' || c == ',' || c == '!' || c == '-') continue;
-            t += c;
+        if (text == nullptr || text[0] == '\0') {
+            return false;
         }
-        static const char* const noise[] = {"lalaschool", "amara.org", "amaraorg", "subtitle",
-                                            "字幕", "谢谢观看", "请不吝点赞", "订阅"};
+        std::string t;
+        t.reserve(strlen(text));
+        for (size_t i = 0; text[i] != '\0'; i++) {
+            const unsigned char c = static_cast<unsigned char>(text[i]);
+            if (c == 0xC4 && static_cast<unsigned char>(text[i + 1]) == 0x90) {
+                t += '\xC4';
+                t += '\x91';
+                i++;
+                continue;
+            }
+            char ch = static_cast<char>(c);
+            if (ch >= 'A' && ch <= 'Z') {
+                ch = static_cast<char>(ch - 'A' + 'a');
+            }
+            if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '.' || ch == ',' ||
+                ch == '!' || ch == '?' || ch == '-' || ch == '_' || ch == ':' || ch == ';' ||
+                ch == '\'' || ch == '"' || ch == '(' || ch == ')' || ch == '[' || ch == ']' ||
+                ch == '/' || ch == '~' || ch == '*') {
+                continue;
+            }
+            t += ch;
+        }
+        static const char* const noise[] = {
+            "lalaschool",
+            "ghienmigo",
+            "ghiềnmìgõ",
+            "subscribechokênh",
+            "subscribechokenh",
+            "đăngkýkênh",
+            "dangkykenh",
+            "khôngbỏlỡnhữngvideo",
+            "khongbolonhungvideo",
+            "cảmơncácbạnđãxem",
+            "camoncacbandaxem",
+            "cảmơnđãxemvideo",
+            "cảmơncácbạnđãtheodõi",
+            "amaraorg",
+            "subtitlesby",
+            "thankyouforwatching",
+            "thanksforwatching",
+            "subtitle",
+            "字幕",
+            "谢谢观看",
+            "请不吝点赞",
+            "订阅",
+            "mbc뉴스",
+            "ご視聴ありがとう",
+        };
         for (auto n : noise) {
             if (t.find(n) != std::string::npos) return true;
         }
@@ -1275,10 +1317,13 @@ private:
                 detected_lcd_ = 2;
                 ESP_LOGI(TAG, "LCD_PROBE: Detected ST7789");
             } else if ((rd3[1] == 0x77 && rd3[2] == 0x96) || (rd3[2] == 0x77 && rd3[3] == 0x96)) {
+                detected_lcd_ = 2;
                 ESP_LOGI(TAG, "LCD_PROBE: Detected ST7796");
             }
             spi_bus_remove_device(lcd_dev);
         }
+        gpio_reset_pin(DISPLAY_RST_PIN);
+        gpio_reset_pin(DISPLAY_DC_PIN);
 
         gpio_set_direction(TOUCH_IRQ_PIN, GPIO_MODE_INPUT);
         gpio_set_pull_mode(TOUCH_IRQ_PIN, GPIO_PULLUP_ONLY);
@@ -1357,19 +1402,6 @@ private:
         esp_lcd_panel_disp_on_off(panel, true);
         if (DISPLAY_BACKLIGHT_PIN != GPIO_NUM_NC) {
             GetBacklight()->SetBrightness(80);
-        }
-        {
-            const uint16_t colors[3] = {0x00F8, 0xE007, 0x1F00};  // swapped RGB565: Red, Green, Blue
-            std::vector<uint16_t> strip(DISPLAY_WIDTH * 10);
-            for (int y = 0; y < DISPLAY_HEIGHT; y += 10) {
-                int band = (y * 3) / DISPLAY_HEIGHT;
-                if (band > 2) band = 2;
-                std::fill(strip.begin(), strip.end(), colors[band]);
-                int y_end = std::min(y + 10, DISPLAY_HEIGHT);
-                esp_lcd_panel_draw_bitmap(panel, 0, y, DISPLAY_WIDTH, y_end, strip.data());
-            }
-            ESP_LOGI(TAG, "LCD_TEST: Drew RGB stripes (1.5s) at %dx%d", DISPLAY_WIDTH, DISPLAY_HEIGHT);
-            vTaskDelay(pdMS_TO_TICKS(1500));
         }
         display_ = new NhuYDisplay(panel_io, panel, DISPLAY_WIDTH, DISPLAY_HEIGHT,
                                    DISPLAY_OFFSET_X, DISPLAY_OFFSET_Y, DISPLAY_MIRROR_X,

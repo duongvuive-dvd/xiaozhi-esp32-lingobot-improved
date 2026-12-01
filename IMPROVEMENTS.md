@@ -79,9 +79,16 @@ python3 scripts/build.py bread-compact-wifi-lcd --name bread-compact-wifi-lcd
 
 ---
 
-## 4. Hỗ trợ màn hình 2.8" TFT V1.1 (ILI9341 320×240 nằm ngang)
+## 4. Hỗ trợ đa màn hình & Chặn ảo giác Whisper ("Lala School")
 
-- **`config.h` & `config.json`**: Cấu hình `CONFIG_LCD_ILI9341_240X320_NO_IPS` xoay ngang `320×240` (`DISPLAY_SWAP_XY=true`, `LCD_RGB_ELEMENT_ORDER_BGR`) và bổ sung variant build `bread-compact-wifi-lcd-ili9341-2.8` (giữ nguyên variant `bread-compact-wifi-lcd` cho màn 4.0" ST7796).
-- **`compact_wifi_board_lcd.cc`**:
-  - Giao diện `NhuYDisplay` tự nhận biết độ phân giải (`compact_ui_ = LV_HOR_RES <= 320`) để tự co tỷ lệ icon/khuôn mặt, thu gọn thanh nút bấm dưới đáy (`48 px`), khung avatar (`96 px`), menu 4 nút và bong bóng chat vừa khít màn hình `320×240`.
-  - Hạ xung SPI của `ILI9341` xuống `20 MHz` (thay vì `40 MHz`) để ổn định tín hiệu qua dây jumper breadboard.
+- **Chặn triệt để ảo giác STT Whisper ở tầng giao thức & âm thanh (`main/application.h`, `main/application.cc`)**:
+  - `IsNoiseSttTranscript()` chuẩn hóa UTF-8 (`Đ` → `đ`), chữ hoa/thường và dấu câu để nhận diện các cụm ảo giác phổ biến khi micro thu nhiễu nền (`Lala School`, `Ghiền Mì Gõ`, `Subscribe/Đăng ký kênh`, `Không bỏ lỡ những video`, `Cảm ơn các bạn đã xem/theo dõi`, `Amara.org`, `Thank you for watching`, phụ đề YouTube…).
+  - Khi server trả về `"stt"` khớp danh sách nhiễu: firmware không hiển thị lên khung chat, đặt cửa sổ chặn `suppress_noise_tts_` (10 giây), lập tức gọi `AbortSpeaking(kAbortReasonNone)` + `ResetDecoder()`, chặn luôn các bản tin `"tts"` (`start`, `sentence_start`), `"llm"` (`emotion`) và các gói âm thanh đến để **không phát ra một tiếng nào trên loa**, đồng thời tự mở lại trạng thái nghe (khi không ở chế độ manual stop). Nếu người dùng chủ động nhấn chat/mic/wake word, cờ chặn được xóa ngay.
+  - Phía hiển thị (`NhuYDisplay::IsNoiseTranscript()` trong `compact_wifi_board_lcd.cc`) dùng chung bộ lọc này làm lớp bảo vệ thứ hai.
+
+- **Hoàn thiện 3 biến thể firmware (`config.h`, `config.json`, `compact_wifi_board_lcd.cc`, `.github/workflows/build.yml`)**:
+  - `bread-compact-wifi-lcd`: Màn hình 4.0" `ST7796` (`480×320` nằm ngang).
+  - `bread-compact-wifi-lcd-ili9341-2.8`: Màn hình 2.8" `ILI9341` (`320×240` nằm ngang, xung SPI 20/10 MHz ổn định cho dây cắm breadboard, giao diện `compact_ui_` tự co vừa khít `320×240`).
+  - `bread-compact-wifi-lcd-st7789-2.8`: Màn hình 2.8" `ST7789` (`320×240` nằm ngang, xung SPI 10 MHz).
+  - `ProbeHardwareSpi()` tự dò mã chip LCD (`ILI9341`, `ST7789`, `ST7796`) qua SPI khi có chân `SDO(MISO)` và gọi `gpio_reset_pin(DISPLAY_RST_PIN)` / `gpio_reset_pin(DISPLAY_DC_PIN)` ngay sau khi dò để tránh xung đột GPIO khi khởi tạo `esp_lcd`. Đã gỡ bỏ màn hình test sọc RGB tạm thời lúc khởi động.
+  - GitHub Actions `.github/workflows/build.yml` tự động build song song cả 3 biến thể trên mỗi lần push lên `main` và xuất 3 artifact `merged-binary.bin` sẵn sàng nạp.

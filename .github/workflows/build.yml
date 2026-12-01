@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       variant:
-        description: "Board build variant (bread-compact-wifi-lcd-st7789-2.8, bread-compact-wifi-lcd-ili9341-2.8, or bread-compact-wifi-lcd)"
+        description: "Board build variant (all, bread-compact-wifi-lcd-st7789-2.8, bread-compact-wifi-lcd-ili9341-2.8, or bread-compact-wifi-lcd)"
         required: false
-        default: "bread-compact-wifi-lcd-st7789-2.8"
+        default: "all"
       language:
         description: "Optional locale (e.g. vi-VN, en-US). Leave empty for default."
         required: false
@@ -20,8 +20,12 @@ permissions:
 
 jobs:
   build:
-    name: Build ${{ github.event.inputs.variant || 'bread-compact-wifi-lcd-st7789-2.8' }}
+    name: Build ${{ matrix.variant }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON((github.event_name != 'workflow_dispatch' || github.event.inputs.variant == 'all' || github.event.inputs.variant == '') && '["bread-compact-wifi-lcd","bread-compact-wifi-lcd-ili9341-2.8","bread-compact-wifi-lcd-st7789-2.8"]' || format('["{0}"]', github.event.inputs.variant)) }}
     container:
       image: espressif/idf:release-v6.1
     steps:
@@ -31,7 +35,7 @@ jobs:
       - name: Build firmware
         shell: bash
         env:
-          VARIANT: ${{ github.event.inputs.variant || 'bread-compact-wifi-lcd-st7789-2.8' }}
+          VARIANT: ${{ matrix.variant }}
           INPUT_LANG: ${{ github.event.inputs.language }}
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -45,6 +49,6 @@ jobs:
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v7
         with:
-          name: xiaozhi_lingobot_${{ github.event.inputs.variant || 'bread-compact-wifi-lcd-st7789-2.8' }}_${{ github.sha }}
+          name: xiaozhi_lingobot_${{ matrix.variant }}_${{ github.sha }}
           path: build/merged-binary.bin
           if-no-files-found: error
